@@ -1,4 +1,4 @@
-from fastapi import FastAPI, UploadFile
+from fastapi import FastAPI, UploadFile, Response
 from fastapi.middleware.cors import CORSMiddleware
 from markitdown import MarkItDown
 import tempfile, shutil, os
@@ -16,6 +16,19 @@ md = MarkItDown()
 @app.get("/")
 def health():
     return {"status": "ok"}
+
+
+# Explicit fallback in case the CORS middleware doesn't intercept the preflight.
+@app.options("/convert")
+def convert_options():
+    return Response(
+        status_code=200,
+        headers={
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Methods": "POST, OPTIONS",
+            "Access-Control-Allow-Headers": "*",
+        },
+    )
 
 
 @app.post("/convert")
