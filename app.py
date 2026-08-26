@@ -81,7 +81,11 @@ def export(fmt: str, req: ExportRequest):
         pdf.add_page()
         pdf.set_font("Helvetica", size=11)
         for line in lines:
-            pdf.multi_cell(0, 6, line.encode("latin-1", "replace").decode("latin-1"))
+            safe_line = line.encode("latin-1", "replace").decode("latin-1")
+            if not safe_line.strip():
+                pdf.ln(6)  # blank line -> just move down, don't call multi_cell on empty string
+            else:
+                pdf.multi_cell(0, 6, safe_line)
         media_type = "application/pdf"
         ext = "pdf"
         content = bytes(pdf.output())
