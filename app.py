@@ -5,6 +5,8 @@ from typing import Optional
 from markitdown import MarkItDown
 from docx import Document
 from docx.shared import Inches, Pt, RGBColor
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
 from fpdf import FPDF
 import tempfile, shutil, os, io, re, base64
 
@@ -59,40 +61,98 @@ class ExportRequest(BaseModel):
 
 _IMG_RE = re.compile(r"^!\[([^\]]*)\]\(data:image/(\w+);base64,([A-Za-z0-9+/=]+)\)$")
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$")
-_BULLET_RE = re.compile(r"^[-*+]\s+(.*)$")
-_NUMBERED_RE = re.compile(r"^\d+\.\s+(.*)$")
+_BULLET_RE = re.compile(r"^(\s*)[-*+]\s+(.*)$")
+_NUMBERED_RE = re.compile(r"^(\s*)\d+[.)]\s+(.*)$")
+_QUOTE_RE = re.compile(r"^>\s?(.*)$")
+_RULE_RE = re.compile(r"^(-{3,}|\*{3,}|_{3,})$")
+_FENCE_RE = re.compile(r"^```\s*(\w+)?\s*$")
+_TABLE_SEP_RE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$")
+
+
+def _split_table_row(line: str):
+    return [c.strip() for c in line.strip().strip("|").split("|")]
 
 
 def _parse_markdown_blocks(markdown_text: str):
-    """Split markdown into simple blocks: heading / bullet / numbered / image / paragraph / blank."""
+    """Split markdown into blocks: heading / bullet / numbered / quote / rule / code / table / image / paragraph / blank."""
+    lines = markdown_text.splitlines()
     blocks = []
-    for line in markdown_text.splitlines():
-        stripped = line.strip()
+    i = 0
+    n = len(lines)
+    while i < n:
+        raw = lines[i]
+        stripped = raw.strip()
+
         if not stripped:
             blocks.append({"type": "blank"})
+            i += 1
             continue
+
+        fence_m = _FENCE_RE.match(stripped)
+        if fence_m:
+            language = fence_m.group(1)
+            code_lines = []
+            i += 1
+            while i < n and not lines[i].strip().startswith("```"):
+                code_lines.append(lines[i])
+                i += 1
+            i += 1  # skip closing fence
+            blocks.append({"type": "code", "text": "\n".join(code_lines), "language": language})
+            continue
+
+        if "|" in stripped and i + 1 < n and _TABLE_SEP_RE.match(lines[i + 1].strip()):
+            header = _split_table_row(stripped)
+            i += 2
+            rows = []
+            while i < n and lines[i].strip() and "|" in lines[i]:
+                rows.append(_split_table_row(lines[i]))
+                i += 1
+            blocks.append({"type": "table", "header": header, "rows": rows})
+            continue
+
         m = _IMG_RE.match(stripped)
         if m:
             blocks.append({"type": "image", "alt": m.group(1), "data": base64.b64decode(m.group(3))})
+            i += 1
             continue
+
         m = _HEADING_RE.match(stripped)
         if m:
             blocks.append({"type": "heading", "level": len(m.group(1)), "text": m.group(2)})
+            i += 1
             continue
-        m = _BULLET_RE.match(stripped)
+
+        if _RULE_RE.match(stripped):
+            blocks.append({"type": "rule"})
+            i += 1
+            continue
+
+        m = _QUOTE_RE.match(stripped)
         if m:
-            blocks.append({"type": "bullet", "text": m.group(1)})
+            blocks.append({"type": "quote", "text": m.group(1)})
+            i += 1
             continue
-        m = _NUMBERED_RE.match(stripped)
+
+        m = _BULLET_RE.match(raw)
         if m:
-            blocks.append({"type": "numbered", "text": m.group(1)})
+            blocks.append({"type": "bullet", "text": m.group(2), "depth": min(5, len(m.group(1)) // 2)})
+            i += 1
             continue
+
+        m = _NUMBERED_RE.match(raw)
+        if m:
+            blocks.append({"type": "numbered", "text": m.group(2), "depth": min(5, len(m.group(1)) // 2)})
+            i += 1
+            continue
+
         blocks.append({"type": "paragraph", "text": stripped})
+        i += 1
     return blocks
 
 
 _STYLE_TAG_RE = re.compile(r"\{\{style([^}]*)\}\}(.*?)\{\{/style\}\}")
 _BOLD_ITALIC_RE = re.compile(r"(\*\*.+?\*\*|__.+?__|\*.+?\*|_.+?_)")
+_LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
 
 
 def _parse_style_attrs(attrs_str: str) -> dict:
@@ -124,15 +184,33 @@ def _split_bold_italic(text: str):
     return segments
 
 
+def _split_links(text: str):
+    """Split out [text](href) links, still applying bold/italic within each chunk."""
+    segments = []
+    pos = 0
+    for m in _LINK_RE.finditer(text):
+        if m.start() > pos:
+            segments.extend(_split_bold_italic(text[pos:m.start()]))
+        for seg in _split_bold_italic(m.group(1)):
+            seg["href"] = m.group(2)
+            segments.append(seg)
+        pos = m.end()
+    if pos < len(text):
+        segments.extend(_split_bold_italic(text[pos:]))
+    for seg in segments:
+        seg.setdefault("href", None)
+    return segments
+
+
 def _parse_inline_segments(text: str):
-    """Split a line into styled segments honoring {{style font=.. size=.. color=..}}..{{/style}} plus **bold**/*italic*."""
+    """Split a line into styled segments honoring {{style font=.. size=.. color=..}}..{{/style}}, [links](url), **bold**/*italic*."""
     segments = []
     pos = 0
     for m in _STYLE_TAG_RE.finditer(text):
         if m.start() > pos:
-            segments.extend(_split_bold_italic(text[pos:m.start()]))
+            segments.extend(_split_links(text[pos:m.start()]))
         attrs = _parse_style_attrs(m.group(1))
-        for seg in _split_bold_italic(m.group(2)):
+        for seg in _split_links(m.group(2)):
             seg["font"] = attrs.get("font")
             seg["size"] = attrs.get("size")
             seg["color"] = attrs.get("color")
@@ -143,22 +221,25 @@ def _parse_inline_segments(text: str):
             segments.append(seg)
         pos = m.end()
     if pos < len(text):
-        segments.extend(_split_bold_italic(text[pos:]))
+        segments.extend(_split_links(text[pos:]))
     for seg in segments:
         seg.setdefault("font", None)
         seg.setdefault("size", None)
         seg.setdefault("color", None)
+        seg.setdefault("href", None)
     return segments
 
 
 def _apply_docx_run_style(run, seg, default_font=None, default_size=None, default_color=None):
     font_name = seg["font"] or default_font
     size = seg["size"] or default_size
-    color = seg["color"] or default_color
+    color = seg["color"] or ("0563C1" if seg.get("href") else default_color)
     if seg["bold"]:
         run.bold = True
     if seg["italic"]:
         run.italic = True
+    if seg.get("href"):
+        run.underline = True
     if font_name:
         run.font.name = font_name
     if size:
@@ -173,10 +254,35 @@ def _apply_docx_run_style(run, seg, default_font=None, default_size=None, defaul
             pass
 
 
+def _add_hyperlink(paragraph, text: str, href: str):
+    """Insert a real clickable hyperlink run into a docx paragraph (python-docx has no built-in helper for this)."""
+    part = paragraph.part
+    r_id = part.relate_to(href, "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink", is_external=True)
+    hyperlink = OxmlElement("w:hyperlink")
+    hyperlink.set(qn("r:id"), r_id)
+    new_run = OxmlElement("w:r")
+    rpr = OxmlElement("w:rPr")
+    color = OxmlElement("w:color")
+    color.set(qn("w:val"), "0563C1")
+    rpr.append(color)
+    underline = OxmlElement("w:u")
+    underline.set(qn("w:val"), "single")
+    rpr.append(underline)
+    new_run.append(rpr)
+    text_el = OxmlElement("w:t")
+    text_el.text = text
+    new_run.append(text_el)
+    hyperlink.append(new_run)
+    paragraph._p.append(hyperlink)
+
+
 def _add_styled_runs(paragraph, text: str, default_font=None, default_size=None, default_color=None):
-    """Add runs to a docx paragraph, applying inline {{style}} overrides and doc-level defaults."""
+    """Add runs to a docx paragraph, applying inline {{style}} overrides, links, and doc-level defaults."""
     for seg in _parse_inline_segments(text):
         if not seg["text"]:
+            continue
+        if seg.get("href"):
+            _add_hyperlink(paragraph, seg["text"], seg["href"])
             continue
         run = paragraph.add_run(seg["text"])
         _apply_docx_run_style(run, seg, default_font, default_size, default_color)
@@ -209,10 +315,41 @@ def _build_docx(
             _add_styled_runs(heading, block["text"], default_font=font_family, default_color=heading_color)
         elif t == "bullet":
             p = doc.add_paragraph(style="List Bullet")
+            p.paragraph_format.left_indent = Inches(0.25 * block.get("depth", 0))
             _add_styled_runs(p, block["text"], default_font=font_family, default_size=font_size, default_color=text_color)
         elif t == "numbered":
             p = doc.add_paragraph(style="List Number")
+            p.paragraph_format.left_indent = Inches(0.25 * block.get("depth", 0))
             _add_styled_runs(p, block["text"], default_font=font_family, default_size=font_size, default_color=text_color)
+        elif t == "quote":
+            p = doc.add_paragraph()
+            p.paragraph_format.left_indent = Inches(0.4)
+            _add_styled_runs(p, block["text"], default_font=font_family, default_size=font_size, default_color=text_color or "595959")
+            for run in p.runs:
+                run.italic = True
+        elif t == "rule":
+            doc.add_paragraph("\u2500" * 40)
+        elif t == "code":
+            for line in block["text"].split("\n"):
+                p = doc.add_paragraph()
+                run = p.add_run(line or " ")
+                run.font.name = "Courier New"
+                run.font.size = Pt(10)
+        elif t == "table":
+            columns = max(len(block["header"]), max((len(r) for r in block["rows"]), default=0), 1)
+            table = doc.add_table(rows=1, cols=columns)
+            table.style = "Light Grid Accent 1"
+            for idx, cell_text in enumerate(block["header"]):
+                if idx < columns:
+                    cell_p = table.rows[0].cells[idx].paragraphs[0]
+                    _add_styled_runs(cell_p, cell_text, default_font=font_family)
+                    for run in cell_p.runs:
+                        run.bold = True
+            for row in block["rows"]:
+                cells = table.add_row().cells
+                for idx, cell_text in enumerate(row):
+                    if idx < columns:
+                        _add_styled_runs(cells[idx].paragraphs[0], cell_text, default_font=font_family)
         elif t == "image":
             try:
                 doc.add_picture(io.BytesIO(block["data"]), width=Inches(4))
@@ -238,10 +375,13 @@ def _segment_to_html(seg: dict) -> str:
         font_attrs.append(f'face="{seg["font"]}"')
     if seg["size"]:
         font_attrs.append(f'size="{seg["size"]}"')
-    if seg["color"]:
-        font_attrs.append(f'color="{seg["color"]}"')
+    color = seg["color"] or ("#2563eb" if seg.get("href") else None)
+    if color:
+        font_attrs.append(f'color="{color}"')
     if font_attrs:
         inner = f'<font {" ".join(font_attrs)}>{inner}</font>'
+    if seg.get("href"):
+        inner = f'<a href="{seg["href"]}">{inner}</a>'
     return inner
 
 
@@ -296,6 +436,37 @@ def _build_pdf(
                 pdf.set_x(pdf.l_margin)
             continue
 
+        if t == "rule":
+            y = pdf.get_y()
+            pdf.line(pdf.l_margin, y, pdf.w - pdf.r_margin, y)
+            pdf.ln(6)
+            continue
+
+        if t == "code":
+            pdf.set_font("Courier", size=9.5)
+            for line in _strip_unsupported_chars(block["text"]).split("\n"):
+                pdf.multi_cell(0, 5, line or " ")
+                pdf.set_x(pdf.l_margin)
+            pdf.set_font(base_font, size=base_size)
+            pdf.ln(3)
+            continue
+
+        if t == "table":
+            columns = max(len(block["header"]), max((len(r) for r in block["rows"]), default=0), 1)
+            col_width = (pdf.w - pdf.l_margin - pdf.r_margin) / columns
+            pdf.set_font(base_font, "B", 10)
+            for cell in block["header"][:columns]:
+                pdf.cell(col_width, 8, _strip_unsupported_chars(cell), border=1)
+            pdf.ln(8)
+            pdf.set_font(base_font, size=10)
+            for row in block["rows"]:
+                for cell in (row + [""] * columns)[:columns]:
+                    pdf.cell(col_width, 8, _strip_unsupported_chars(cell), border=1)
+                pdf.ln(8)
+            pdf.set_font(base_font, size=base_size)
+            pdf.ln(3)
+            continue
+
         safe_text = _strip_unsupported_chars(block["text"])
         if not safe_text:
             continue
@@ -306,10 +477,15 @@ def _build_pdf(
             html_line = f'<h{level} align="L">{html_line}</h{level}>'
         elif t == "bullet":
             html_line = _line_to_html(safe_text, default_font=font_family, default_size=str(base_size), default_color=text_color)
-            html_line = f'<ul><li align="L">{html_line}</li></ul>'
+            indent = "&nbsp;&nbsp;&nbsp;&nbsp;" * block.get("depth", 0)
+            html_line = f'<ul><li align="L">{indent}{html_line}</li></ul>'
         elif t == "numbered":
             html_line = _line_to_html(safe_text, default_font=font_family, default_size=str(base_size), default_color=text_color)
-            html_line = f'<ol><li align="L">{html_line}</li></ol>'
+            indent = "&nbsp;&nbsp;&nbsp;&nbsp;" * block.get("depth", 0)
+            html_line = f'<ol><li align="L">{indent}{html_line}</li></ol>'
+        elif t == "quote":
+            html_line = _line_to_html(safe_text, default_font=font_family, default_size=str(base_size), default_color=text_color or "#595959")
+            html_line = f'<p align="L"><i>&nbsp;&nbsp;| {html_line}</i></p>'
         else:
             html_line = _line_to_html(safe_text, default_font=font_family, default_size=str(base_size), default_color=text_color)
             html_line = f'<p align="J">{html_line}</p>'
