@@ -301,7 +301,8 @@ def _build_pdf(
             continue
         if t == "heading":
             level = min(block["level"], 6)
-            html_line = _line_to_html(safe_text, default_font=font_family, default_color=heading_color)
+            # fpdf2's default <h1>-<h6> styling is dark red; force black unless caller overrides it.
+            html_line = _line_to_html(safe_text, default_font=font_family, default_color=heading_color or "#000000")
             html_line = f'<h{level} align="L">{html_line}</h{level}>'
         elif t == "bullet":
             html_line = _line_to_html(safe_text, default_font=font_family, default_size=str(base_size), default_color=text_color)
