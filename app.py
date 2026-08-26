@@ -8,7 +8,7 @@ from docx.shared import Inches, Pt, RGBColor
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from fpdf import FPDF
-import tempfile, shutil, os, io, re, base64
+import tempfile, shutil, os, io, re, base64, subprocess, uuid
 
 app = FastAPI()
 app.add_middleware(
@@ -46,6 +46,62 @@ async def convert(file: UploadFile):
     result = md.convert(tmp_path)
     os.remove(tmp_path)
     return {"markdown": result.markdown}
+
+
+# Explicit fallback in case the CORS middleware doesn't intercept the preflight.
+@app.options("/convert-to-pdf")
+def convert_to_pdf_options():
+    return Response(
+        status_code=200,
+        headers={
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Methods": "POST, OPTIONS",
+            "Access-Control-Allow-Headers": "*",
+        },
+    )
+
+
+@app.post("/convert-to-pdf")
+async def convert_to_pdf(file: UploadFile):
+    """Byte-faithful conversion (original layout/fonts/spacing) via LibreOffice headless,
+    as opposed to /convert + /export/pdf which round-trips through markdown and loses fidelity."""
+    work_dir = os.path.join(tempfile.gettempdir(), f"lo_{uuid.uuid4().hex}")
+    os.makedirs(work_dir, exist_ok=True)
+    original_name = file.filename or "document"
+    src_path = os.path.join(work_dir, original_name)
+    try:
+        with open(src_path, "wb") as f:
+            shutil.copyfileobj(file.file, f)
+
+        proc = subprocess.run(
+            ["soffice", "--headless", "--norestore", "--convert-to", "pdf", "--outdir", work_dir, src_path],
+            capture_output=True,
+            timeout=120,
+        )
+        pdf_name = os.path.splitext(original_name)[0] + ".pdf"
+        pdf_path = os.path.join(work_dir, pdf_name)
+        if proc.returncode != 0 or not os.path.exists(pdf_path):
+            error_detail = proc.stderr.decode("utf-8", "replace") or proc.stdout.decode("utf-8", "replace")
+            return Response(
+                content=f'{{"error": "conversion failed", "detail": {error_detail!r}}}',
+                status_code=500,
+                media_type="application/json",
+                headers={"Access-Control-Allow-Origin": "*"},
+            )
+
+        with open(pdf_path, "rb") as f:
+            pdf_bytes = f.read()
+
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f'attachment; filename="{pdf_name}"',
+                "Access-Control-Allow-Origin": "*",
+            },
+        )
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
 
 
 class ExportRequest(BaseModel):
