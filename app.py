@@ -256,6 +256,11 @@ def _line_to_html(text: str, default_font=None, default_size=None, default_color
     return "".join(parts)
 
 
+def _strip_unsupported_chars(text: str) -> str:
+    """Drop emoji/symbols the core PDF fonts can't render, instead of turning them into literal '?'."""
+    return re.sub(r"[^\x00-\xFF]", "", text).strip()
+
+
 def _build_pdf(
     markdown_text: str,
     font_family: Optional[str] = None,
@@ -267,6 +272,8 @@ def _build_pdf(
     base_size = int(font_size) if font_size else 11
 
     pdf = FPDF()
+    pdf.set_margins(20, 18, 20)
+    pdf.set_auto_page_break(auto=True, margin=18)
     pdf.add_page()
     try:
         pdf.set_font(base_font, size=base_size)
@@ -289,20 +296,22 @@ def _build_pdf(
                 pdf.set_x(pdf.l_margin)
             continue
 
-        safe_text = block["text"].encode("latin-1", "replace").decode("latin-1")
+        safe_text = _strip_unsupported_chars(block["text"])
+        if not safe_text:
+            continue
         if t == "heading":
             level = min(block["level"], 6)
             html_line = _line_to_html(safe_text, default_font=font_family, default_color=heading_color)
-            html_line = f"<h{level}>{html_line}</h{level}>"
+            html_line = f'<h{level} align="L">{html_line}</h{level}>'
         elif t == "bullet":
             html_line = _line_to_html(safe_text, default_font=font_family, default_size=str(base_size), default_color=text_color)
-            html_line = f"<ul><li>{html_line}</li></ul>"
+            html_line = f'<ul><li align="L">{html_line}</li></ul>'
         elif t == "numbered":
             html_line = _line_to_html(safe_text, default_font=font_family, default_size=str(base_size), default_color=text_color)
-            html_line = f"<ol><li>{html_line}</li></ol>"
+            html_line = f'<ol><li align="L">{html_line}</li></ol>'
         else:
             html_line = _line_to_html(safe_text, default_font=font_family, default_size=str(base_size), default_color=text_color)
-            html_line = f"<p>{html_line}</p>"
+            html_line = f'<p align="J">{html_line}</p>'
 
         try:
             pdf.write_html(html_line)
