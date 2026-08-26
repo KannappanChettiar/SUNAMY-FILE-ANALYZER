@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>MarkItDown API Tester</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 800px; margin: 40px auto; padding: 0 20px; }
+  h1 { font-size: 1.4rem; }
+  #dropzone {
+    border: 2px dashed #999; border-radius: 8px; padding: 40px;
+    text-align: center; color: #666; cursor: pointer; transition: background 0.2s;
+  }
+  #dropzone.dragover { background: #f0f8ff; border-color: #3399ff; }
+  #status { margin-top: 12px; font-weight: bold; }
+  #output {
+    white-space: pre-wrap; background: #f7f7f7; border: 1px solid #ddd;
+    border-radius: 8px; padding: 16px; margin-top: 20px; min-height: 100px;
+  }
+  input[type=file] { display: none; }
+  #apiUrl { width: 100%; padding: 8px; margin-bottom: 16px; box-sizing: border-box; }
+  label { font-size: 0.9rem; color: #444; }
+</style>
+</head>
+<body>
+  <h1>MarkItDown API Tester</h1>
+
+  <label for="apiUrl">API base URL</label>
+  <input id="apiUrl" type="text" value="https://sunamy-file-analyzer-production.up.railway.app">
+
+  <div id="dropzone">
+    Drag &amp; drop a file here, or click to choose one
+    <input id="fileInput" type="file">
+  </div>
+
+  <div id="status"></div>
+  <h3>Output</h3>
+  <div id="output">(no file converted yet)</div>
+
+<script>
+  const dropzone = document.getElementById('dropzone');
+  const fileInput = document.getElementById('fileInput');
+  const statusEl = document.getElementById('status');
+  const outputEl = document.getElementById('output');
+  const apiUrlEl = document.getElementById('apiUrl');
+
+  dropzone.addEventListener('click', () => fileInput.click());
+
+  dropzone.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    dropzone.classList.add('dragover');
+  });
+  dropzone.addEventListener('dragleave', () => dropzone.classList.remove('dragover'));
+  dropzone.addEventListener('drop', (e) => {
+    e.preventDefault();
+    dropzone.classList.remove('dragover');
+    if (e.dataTransfer.files.length) {
+      uploadFile(e.dataTransfer.files[0]);
+    }
+  });
+
+  fileInput.addEventListener('change', () => {
+    if (fileInput.files.length) {
+      uploadFile(fileInput.files[0]);
+    }
+  });
+
+  async function uploadFile(file) {
+    const base = apiUrlEl.value.trim().replace(/\/$/, '');
+    statusEl.textContent = `Uploading "${file.name}"...`;
+    outputEl.textContent = '';
+
+    const form = new FormData();
+    form.append('file', file);
+
+    try {
+      const resp = await fetch(`${base}/convert`, { method: 'POST', body: form });
+      if (!resp.ok) {
+        throw new Error(`Server responded with ${resp.status}: ${await resp.text()}`);
+      }
+      const data = await resp.json();
+      statusEl.textContent = `Done: ${file.name}`;
+      outputEl.textContent = data.markdown || '(empty markdown returned)';
+    } catch (err) {
+      statusEl.textContent = 'Error';
+      outputEl.textContent = err.message;
+    }
+  }
+</script>
+</body>
+</html>
