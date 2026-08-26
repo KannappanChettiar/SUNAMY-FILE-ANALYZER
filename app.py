@@ -86,6 +86,7 @@ def export(fmt: str, req: ExportRequest):
                 pdf.ln(6)  # blank line -> just move down, don't call multi_cell on empty string
             else:
                 pdf.multi_cell(0, 6, safe_line)
+                pdf.set_x(pdf.l_margin)  # reset x, otherwise width shrinks on each subsequent line
         media_type = "application/pdf"
         ext = "pdf"
         content = bytes(pdf.output())
