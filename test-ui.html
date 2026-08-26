@@ -19,6 +19,12 @@
   input[type=file] { display: none; }
   #apiUrl { width: 100%; padding: 8px; margin-bottom: 16px; box-sizing: border-box; }
   label { font-size: 0.9rem; color: #444; }
+  #downloads { margin-top: 12px; display: none; gap: 8px; }
+  #downloads button {
+    padding: 8px 14px; border: 1px solid #999; border-radius: 6px;
+    background: #fff; cursor: pointer; margin-right: 8px;
+  }
+  #downloads button:hover { background: #f0f0f0; }
 </style>
 </head>
 <body>
@@ -33,6 +39,10 @@
   </div>
 
   <div id="status"></div>
+  <div id="downloads">
+    <button id="downloadDocx">Download as Word</button>
+    <button id="downloadPdf">Download as PDF</button>
+  </div>
   <h3>Output</h3>
   <div id="output">(no file converted yet)</div>
 
@@ -42,6 +52,11 @@
   const statusEl = document.getElementById('status');
   const outputEl = document.getElementById('output');
   const apiUrlEl = document.getElementById('apiUrl');
+  const downloadsEl = document.getElementById('downloads');
+  const downloadDocxBtn = document.getElementById('downloadDocx');
+  const downloadPdfBtn = document.getElementById('downloadPdf');
+  let currentMarkdown = '';
+  let currentBaseName = 'document';
 
   dropzone.addEventListener('click', () => fileInput.click());
 
@@ -68,6 +83,7 @@
     const base = apiUrlEl.value.trim().replace(/\/$/, '');
     statusEl.textContent = `Uploading "${file.name}"...`;
     outputEl.textContent = '';
+    downloadsEl.style.display = 'none';
 
     const form = new FormData();
     form.append('file', file);
@@ -79,12 +95,46 @@
       }
       const data = await resp.json();
       statusEl.textContent = `Done: ${file.name}`;
-      outputEl.textContent = data.markdown || '(empty markdown returned)';
+      currentMarkdown = data.markdown || '';
+      currentBaseName = file.name.replace(/\.[^/.]+$/, '') || 'document';
+      outputEl.textContent = currentMarkdown || '(empty markdown returned)';
+      downloadsEl.style.display = currentMarkdown ? 'flex' : 'none';
     } catch (err) {
       statusEl.textContent = 'Error';
       outputEl.textContent = err.message;
     }
   }
+
+  async function downloadAs(fmt) {
+    const base = apiUrlEl.value.trim().replace(/\/$/, '');
+    statusEl.textContent = `Generating .${fmt}...`;
+    try {
+      const resp = await fetch(`${base}/export/${fmt}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ markdown: currentMarkdown, filename: currentBaseName }),
+      });
+      if (!resp.ok) {
+        throw new Error(`Server responded with ${resp.status}: ${await resp.text()}`);
+      }
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${currentBaseName}.${fmt}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      statusEl.textContent = `Downloaded ${currentBaseName}.${fmt}`;
+    } catch (err) {
+      statusEl.textContent = 'Error';
+      outputEl.textContent = err.message;
+    }
+  }
+
+  downloadDocxBtn.addEventListener('click', () => downloadAs('docx'));
+  downloadPdfBtn.addEventListener('click', () => downloadAs('pdf'));
 </script>
 </body>
 </html>
