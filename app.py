@@ -23,7 +23,13 @@ app.add_middleware(
 # no consent cookie is present (common on EU-region cloud hosts) -- this cookie
 # tells Google consent was already given, so we get the actual video page/transcript.
 _yt_session = requests.Session()
-_yt_session.headers.update({"Accept-Language": "en-US,en;q=0.9"})
+_yt_session.headers.update({
+    "Accept-Language": "en-US,en;q=0.9",
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+    ),
+})
 _yt_session.cookies.set("CONSENT", "YES+1", domain=".youtube.com")
 _yt_session.cookies.set("CONSENT", "YES+1", domain=".google.com")
 
