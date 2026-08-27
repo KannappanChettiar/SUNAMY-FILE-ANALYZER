@@ -218,11 +218,24 @@ _NUMBERED_RE = re.compile(r"^(\s*)\d+[.)]\s+(.*)$")
 _QUOTE_RE = re.compile(r"^>\s?(.*)$")
 _RULE_RE = re.compile(r"^(-{3,}|\*{3,}|_{3,})$")
 _FENCE_RE = re.compile(r"^```\s*(\w+)?\s*$")
-_TABLE_SEP_RE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$")
+_TABLE_SEP_RE = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$")
 
 
 def _split_table_row(line: str):
-    return [c.strip() for c in line.strip().strip("|").split("|")]
+    line = line.strip()
+    if line.startswith("|"):
+        line = line[1:]
+    if line.endswith("|") and not line.endswith("\\|"):
+        line = line[:-1]
+    # Split on unescaped "|" so cells containing "\|" (a literal pipe) aren't
+    # shredded into extra empty columns.
+    cells = re.split(r"(?<!\\)\|", line)
+    return [c.strip().replace("\\|", "|") for c in cells]
+
+
+def _looks_like_table_row(line: str) -> bool:
+    stripped = line.strip()
+    return stripped.count("|") >= 1 and not _RULE_RE.match(stripped)
 
 
 def _parse_markdown_blocks(markdown_text: str):
@@ -261,6 +274,30 @@ def _parse_markdown_blocks(markdown_text: str):
                 i += 1
             blocks.append({"type": "table", "header": header, "rows": rows})
             continue
+
+        # Headerless table: no "---" separator row, but 2+ consecutive
+        # pipe-delimited lines with a consistent column count (common in
+        # tables emitted from CSV/Excel sources without GFM alignment rows).
+        if (
+            "|" in stripped
+            and stripped.count("|") >= 1
+            and i + 1 < n
+            and _looks_like_table_row(lines[i + 1])
+        ):
+            probe = i
+            candidate_rows = []
+            while probe < n and lines[probe].strip() and _looks_like_table_row(lines[probe]):
+                candidate_rows.append(_split_table_row(lines[probe]))
+                probe += 1
+            col_count = len(candidate_rows[0])
+            if len(candidate_rows) >= 2 and col_count > 1 and all(
+                len(r) == col_count for r in candidate_rows
+            ):
+                blocks.append(
+                    {"type": "table", "header": candidate_rows[0], "rows": candidate_rows[1:]}
+                )
+                i = probe
+                continue
 
         m = _IMG_RE.match(stripped)
         if m:
