@@ -48,6 +48,38 @@ async def convert(file: UploadFile):
     return {"markdown": result.markdown}
 
 
+class ConvertUrlRequest(BaseModel):
+    url: str
+
+
+# Explicit fallback in case the CORS middleware doesn't intercept the preflight.
+@app.options("/convert-url")
+def convert_url_options():
+    return Response(
+        status_code=200,
+        headers={
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Methods": "POST, OPTIONS",
+            "Access-Control-Allow-Headers": "*",
+        },
+    )
+
+
+@app.post("/convert-url")
+def convert_url(req: ConvertUrlRequest):
+    """Convert a web page or YouTube URL to markdown (MarkItDown fetches YouTube transcripts natively)."""
+    try:
+        result = md.convert(req.url)
+    except Exception as exc:
+        return Response(
+            content=f'{{"error": {str(exc)!r}}}',
+            status_code=400,
+            media_type="application/json",
+            headers={"Access-Control-Allow-Origin": "*"},
+        )
+    return {"markdown": result.markdown}
+
+
 # Explicit fallback in case the CORS middleware doesn't intercept the preflight.
 @app.options("/convert-to-pdf")
 def convert_to_pdf_options():

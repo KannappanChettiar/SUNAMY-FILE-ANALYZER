@@ -38,6 +38,11 @@
     <input id="fileInput" type="file">
   </div>
 
+  <div style="margin-top: 16px; display: flex; gap: 8px;">
+    <input id="urlInput" type="text" placeholder="Paste a YouTube or web page URL" style="flex: 1; padding: 8px;">
+    <button id="urlBtn" style="padding: 8px 14px; border: 1px solid #999; border-radius: 6px; background: #fff; cursor: pointer;">Convert URL</button>
+  </div>
+
   <div id="status"></div>
   <div id="downloads">
     <button id="downloadDocx">Download as Word</button>
@@ -78,6 +83,41 @@
       uploadFile(fileInput.files[0]);
     }
   });
+
+  const urlInput = document.getElementById('urlInput');
+  const urlBtn = document.getElementById('urlBtn');
+  urlBtn.addEventListener('click', () => {
+    if (urlInput.value.trim()) {
+      convertUrl(urlInput.value.trim());
+    }
+  });
+
+  async function convertUrl(url) {
+    const base = apiUrlEl.value.trim().replace(/\/$/, '');
+    statusEl.textContent = `Converting "${url}"...`;
+    outputEl.textContent = '';
+    downloadsEl.style.display = 'none';
+
+    try {
+      const resp = await fetch(`${base}/convert-url`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url }),
+      });
+      if (!resp.ok) {
+        throw new Error(`Server responded with ${resp.status}: ${await resp.text()}`);
+      }
+      const data = await resp.json();
+      statusEl.textContent = `Done: ${url}`;
+      currentMarkdown = data.markdown || '';
+      currentBaseName = 'youtube-transcript';
+      outputEl.textContent = currentMarkdown || '(empty markdown returned)';
+      downloadsEl.style.display = currentMarkdown ? 'flex' : 'none';
+    } catch (err) {
+      statusEl.textContent = 'Error';
+      outputEl.textContent = err.message;
+    }
+  }
 
   async function uploadFile(file) {
     const base = apiUrlEl.value.trim().replace(/\/$/, '');
