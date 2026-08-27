@@ -648,16 +648,41 @@ def _build_pdf(
 
         if t == "table":
             columns = max(len(block["header"]), max((len(r) for r in block["rows"]), default=0), 1)
-            col_width = (pdf.w - pdf.l_margin - pdf.r_margin) / columns
-            pdf.set_font(base_font, "B", 10)
-            for cell in block["header"][:columns]:
-                pdf.cell(col_width, 8, _strip_unsupported_chars(cell), border=1)
-            pdf.ln(8)
-            pdf.set_font(base_font, size=10)
-            for row in block["rows"]:
-                for cell in (row + [""] * columns)[:columns]:
-                    pdf.cell(col_width, 8, _strip_unsupported_chars(cell), border=1)
-                pdf.ln(8)
+            padded_rows = [
+                (row + [""] * columns)[:columns] for row in block["rows"]
+            ]
+            header = (block["header"] + [""] * columns)[:columns]
+            try:
+                # fpdf2's table() wraps long cell content onto multiple lines
+                # and auto-grows row height, instead of pdf.cell()'s fixed
+                # height that let overflowing text bleed into the next column.
+                with pdf.table(
+                    col_widths=None,
+                    text_align="LEFT",
+                    line_height=6,
+                ) as fpdf_table:
+                    header_row = fpdf_table.row()
+                    for cell in header:
+                        header_row.cell(_strip_unsupported_chars(cell))
+                    for row in padded_rows:
+                        table_row = fpdf_table.row()
+                        for cell in row:
+                            table_row.cell(_strip_unsupported_chars(cell))
+            except Exception:
+                # Fallback: manual wrapped rendering if pdf.table() is unavailable.
+                col_width = (pdf.w - pdf.l_margin - pdf.r_margin) / columns
+                pdf.set_font(base_font, "B", 10)
+                for cell in header:
+                    pdf.multi_cell(col_width, 6, _strip_unsupported_chars(cell), border=1, new_x="RIGHT", new_y="TOP", max_line_height=6)
+                pdf.ln(6)
+                pdf.set_x(pdf.l_margin)
+                pdf.set_font(base_font, size=10)
+                for row in padded_rows:
+                    pdf.set_x(pdf.l_margin)
+                    for cell in row:
+                        pdf.multi_cell(col_width, 6, _strip_unsupported_chars(cell), border=1, new_x="RIGHT", new_y="TOP", max_line_height=6)
+                    pdf.ln(6)
+                    pdf.set_x(pdf.l_margin)
             pdf.set_font(base_font, size=base_size)
             pdf.ln(3)
             continue
