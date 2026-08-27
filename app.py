@@ -36,6 +36,80 @@ _yt_session.cookies.set("CONSENT", "YES+1", domain=".google.com")
 md = MarkItDown(requests_session=_yt_session)
 
 
+_STEP_HEADING_RE = re.compile(r"^Step\s+\d+\b")
+_MULTISPACE_RE = re.compile(r" {2,}|\t")
+
+
+def _looks_like_heading(stripped: str) -> bool:
+    if _STEP_HEADING_RE.match(stripped):
+        return True
+    words = stripped.split()
+    if not (1 <= len(words) <= 10):
+        return False
+    # Title-case-ish: most words start with a capital letter (allow short
+    # connector words like "the"/"a"/"of" to be lowercase, as real headings do).
+    capitalized = sum(1 for w in words if w[:1].isupper())
+    return capitalized / len(words) >= 0.6
+
+
+def _recover_structure(markdown_text: str) -> str:
+    """Best-effort recovery of headings/tables that the source converter (mammoth)
+    couldn't detect because the Word document used direct/manual formatting
+    (bold+bigger font) instead of named Heading styles -- mammoth (and therefore
+    MarkItDown) only maps *named* paragraph styles to markdown headings, so
+    manually-bolded "headings" and pipe-less tables get flattened to plain text."""
+    lines = markdown_text.splitlines()
+    out = []
+    n = len(lines)
+    i = 0
+    while i < n:
+        line = lines[i]
+        stripped = line.strip()
+
+        # Heading heuristic: a short, isolated, title-case-ish line (blank line
+        # before and after, no ending punctuation, no existing markdown markup)
+        # is very likely a heading whose style info was lost during conversion.
+        prev_blank = i == 0 or not lines[i - 1].strip()
+        next_blank = i + 1 >= n or not lines[i + 1].strip()
+        if (
+            stripped
+            and prev_blank
+            and next_blank
+            and len(stripped) <= 70
+            and not stripped.startswith(("#", "-", "*", "|", ">", "```"))
+            and not stripped[-1] in ".,:;"
+            and _looks_like_heading(stripped)
+        ):
+            out.append(f"## {stripped}")
+            i += 1
+            continue
+
+        # Table heuristic: 2+ consecutive non-blank lines with no "|" but a
+        # consistent number of columns split on runs of 2+ spaces (common when
+        # a Word table's cells get flattened to space-separated plain text).
+        if stripped and "|" not in stripped and _MULTISPACE_RE.search(stripped):
+            probe = i
+            candidate_rows = []
+            while probe < n and lines[probe].strip() and "|" not in lines[probe]:
+                cells = [c.strip() for c in _MULTISPACE_RE.split(lines[probe].strip()) if c.strip()]
+                if len(cells) < 2:
+                    break
+                candidate_rows.append(cells)
+                probe += 1
+            col_count = len(candidate_rows[0]) if candidate_rows else 0
+            if len(candidate_rows) >= 2 and all(len(r) == col_count for r in candidate_rows):
+                out.append("| " + " | ".join(candidate_rows[0]) + " |")
+                out.append("|" + "---|" * col_count)
+                for row in candidate_rows[1:]:
+                    out.append("| " + " | ".join(row) + " |")
+                i = probe
+                continue
+
+        out.append(line)
+        i += 1
+    return "\n".join(out)
+
+
 @app.get("/")
 def health():
     return {"status": "ok"}
@@ -61,7 +135,7 @@ async def convert(file: UploadFile):
         tmp_path = tmp.name
     result = md.convert(tmp_path)
     os.remove(tmp_path)
-    return {"markdown": result.markdown}
+    return {"markdown": _recover_structure(result.markdown)}
 
 
 class ConvertUrlRequest(BaseModel):
@@ -141,7 +215,7 @@ def convert_url(req: ConvertUrlRequest):
             media_type="application/json",
             headers={"Access-Control-Allow-Origin": "*"},
         )
-    return {"markdown": result.markdown}
+    return {"markdown": _recover_structure(result.markdown)}
 
 
 # Explicit fallback in case the CORS middleware doesn't intercept the preflight.
@@ -586,7 +660,19 @@ def _line_to_html(text: str, default_font=None, default_size=None, default_color
 
 
 def _strip_unsupported_chars(text: str) -> str:
-    """Drop emoji/symbols the core PDF fonts can't render, instead of turning them into literal '?'."""
+    """Transliterate common typographic punctuation to ASCII, then drop any
+    remaining emoji/symbols the core PDF fonts can't render (instead of '?')."""
+    replacements = {
+        "\u2014": "-", "\u2013": "-",  # em dash, en dash
+        "\u2192": "->", "\u2190": "<-", "\u2194": "<->",  # arrows
+        "\u2018": "'", "\u2019": "'",  # curly single quotes
+        "\u201c": '"', "\u201d": '"',  # curly double quotes
+        "\u2026": "...",  # ellipsis
+        "\u2022": "-",  # bullet
+        "\u00a0": " ",  # non-breaking space
+    }
+    for src, dst in replacements.items():
+        text = text.replace(src, dst)
     return re.sub(r"[^\x00-\xFF]", "", text).strip()
 
 
