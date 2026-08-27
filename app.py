@@ -1,7 +1,7 @@
 from fastapi import FastAPI, UploadFile, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-from typing import Optional
+from typing import Optional, Dict
 from markitdown import MarkItDown
 from docx import Document
 from docx.shared import Inches, Pt, RGBColor
@@ -573,8 +573,14 @@ def _build_pdf(
         base_font = "Helvetica"
         pdf.set_font(base_font, size=base_size)
 
+    # Track running counters per indent depth so numbered lists count 1, 2, 3...
+    # instead of resetting to "1." on every line.
+    numbered_counters: Dict[int, int] = {}
+
     for block in _parse_markdown_blocks(markdown_text):
         t = block["type"]
+        if t != "numbered":
+            numbered_counters.clear()
         if t == "blank":
             pdf.ln(4)
             continue
@@ -629,18 +635,25 @@ def _build_pdf(
             html_line = f'<h{level} align="L">{html_line}</h{level}>'
         elif t == "bullet":
             html_line = _line_to_html(safe_text, default_font=font_family, default_size=str(base_size), default_color=text_color)
-            indent = "&nbsp;&nbsp;&nbsp;&nbsp;" * block.get("depth", 0)
-            html_line = f'<ul><li align="L">{indent}{html_line}</li></ul>'
+            depth = block.get("depth", 0)
+            # Manual marker + indent (instead of <ul><li>) avoids fpdf2's list-item
+            # margins stacking with our own indent and drifting out of alignment.
+            indent = "&nbsp;&nbsp;&nbsp;&nbsp;" * depth
+            html_line = f'<p align="L">{indent}-&nbsp;{html_line}</p>'
         elif t == "numbered":
             html_line = _line_to_html(safe_text, default_font=font_family, default_size=str(base_size), default_color=text_color)
-            indent = "&nbsp;&nbsp;&nbsp;&nbsp;" * block.get("depth", 0)
-            html_line = f'<ol><li align="L">{indent}{html_line}</li></ol>'
+            depth = block.get("depth", 0)
+            numbered_counters[depth] = numbered_counters.get(depth, 0) + 1
+            for deeper in [d for d in numbered_counters if d > depth]:
+                del numbered_counters[deeper]
+            indent = "&nbsp;&nbsp;&nbsp;&nbsp;" * depth
+            html_line = f'<p align="L">{indent}{numbered_counters[depth]}.&nbsp;{html_line}</p>'
         elif t == "quote":
             html_line = _line_to_html(safe_text, default_font=font_family, default_size=str(base_size), default_color=text_color or "#595959")
-            html_line = f'<p align="L"><i>&nbsp;&nbsp;| {html_line}</i></p>'
+            html_line = f'<p align="L">&nbsp;&nbsp;| {html_line}</p>'
         else:
             html_line = _line_to_html(safe_text, default_font=font_family, default_size=str(base_size), default_color=text_color)
-            html_line = f'<p align="J">{html_line}</p>'
+            html_line = f'<p align="L">{html_line}</p>'
 
         try:
             pdf.write_html(html_line)
