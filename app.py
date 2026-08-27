@@ -68,6 +68,51 @@ class ConvertUrlRequest(BaseModel):
     url: str
 
 
+_YOUTUBE_ID_RE = re.compile(
+    r"(?:youtube\.com/(?:watch\?v=|shorts/|embed/)|youtu\.be/)([\w-]{11})"
+)
+
+
+def _extract_youtube_id(url: str) -> Optional[str]:
+    match = _YOUTUBE_ID_RE.search(url)
+    return match.group(1) if match else None
+
+
+def _convert_youtube(video_id: str) -> str:
+    """Build markdown from oEmbed metadata + transcript, bypassing page-scraping
+    (YouTube serves cloud/datacenter IPs a stripped-down page with no metadata)."""
+    parts = ["# YouTube"]
+
+    try:
+        oembed = _yt_session.get(
+            "https://www.youtube.com/oembed",
+            params={"url": f"https://www.youtube.com/watch?v={video_id}", "format": "json"},
+            timeout=10,
+        )
+        if oembed.ok:
+            info = oembed.json()
+            title = info.get("title")
+            author = info.get("author_name")
+            if title:
+                parts.append(f"\n## {title}\n")
+            if author:
+                parts.append(f"- **Channel:** {author}\n")
+    except Exception:
+        pass
+
+    try:
+        from youtube_transcript_api import YouTubeTranscriptApi
+
+        api = YouTubeTranscriptApi()
+        transcript = api.fetch(video_id)
+        text = " ".join(snippet.text for snippet in transcript.snippets)
+        parts.append(f"\n### Transcript\n{text}\n")
+    except Exception as exc:
+        parts.append(f"\n### Transcript\n(unavailable: {exc})\n")
+
+    return "\n".join(parts)
+
+
 # Explicit fallback in case the CORS middleware doesn't intercept the preflight.
 @app.options("/convert-url")
 def convert_url_options():
@@ -83,7 +128,10 @@ def convert_url_options():
 
 @app.post("/convert-url")
 def convert_url(req: ConvertUrlRequest):
-    """Convert a web page or YouTube URL to markdown (MarkItDown fetches YouTube transcripts natively)."""
+    """Convert a web page or YouTube URL to markdown."""
+    video_id = _extract_youtube_id(req.url)
+    if video_id:
+        return {"markdown": _convert_youtube(video_id)}
     try:
         result = md.convert(req.url)
     except Exception as exc:
