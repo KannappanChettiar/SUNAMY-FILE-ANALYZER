@@ -9,6 +9,7 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from fpdf import FPDF
 import tempfile, shutil, os, io, re, base64, subprocess, uuid
+import requests
 
 app = FastAPI()
 app.add_middleware(
@@ -17,7 +18,16 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-md = MarkItDown()
+
+# Google shows an EU cookie-consent page instead of the real YouTube page when
+# no consent cookie is present (common on EU-region cloud hosts) -- this cookie
+# tells Google consent was already given, so we get the actual video page/transcript.
+_yt_session = requests.Session()
+_yt_session.headers.update({"Accept-Language": "en-US,en;q=0.9"})
+_yt_session.cookies.set("CONSENT", "YES+1", domain=".youtube.com")
+_yt_session.cookies.set("CONSENT", "YES+1", domain=".google.com")
+
+md = MarkItDown(requests_session=_yt_session)
 
 
 @app.get("/")
