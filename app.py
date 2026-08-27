@@ -114,6 +114,51 @@ def _recover_structure(markdown_text: str) -> str:
 def health():
     return {"status": "ok"}
 
+def _docx_to_markdown(path: str) -> str:
+    """Convert a .docx straight from its XML structure (python-docx) instead of
+    via MarkItDown/mammoth's HTML round-trip -- mammoth's plain-text table
+    flattening loses cell boundaries when cells are single words (no reliable
+    delimiter left to split on), whereas python-docx gives exact cell text."""
+    doc = Document(path)
+    body = doc.element.body
+    lines = []
+    for child in body.iterchildren():
+        tag = child.tag.rsplit("}", 1)[-1]
+        if tag == "p":
+            para = next((p for p in doc.paragraphs if p._p is child), None)
+            if para is None:
+                continue
+            text = para.text.strip()
+            if not text:
+                lines.append("")
+                continue
+            style = (para.style.name or "").lower() if para.style else ""
+            heading_match = re.match(r"heading\s*(\d)", style)
+            if heading_match:
+                level = min(int(heading_match.group(1)), 6)
+                lines.append(f"{'#' * level} {text}")
+            elif style == "title":
+                lines.append(f"# {text}")
+            else:
+                is_bold = bool(para.runs) and all(
+                    r.bold or not r.text.strip() for r in para.runs
+                )
+                lines.append(f"**{text}**" if is_bold else text)
+            lines.append("")
+        elif tag == "tbl":
+            table = next((t for t in doc.tables if t._tbl is child), None)
+            if table is None or not table.rows:
+                continue
+            rows = [[cell.text.strip() for cell in row.cells] for row in table.rows]
+            columns = max(len(r) for r in rows)
+            rows = [(r + [""] * columns)[:columns] for r in rows]
+            lines.append("| " + " | ".join(rows[0]) + " |")
+            lines.append("|" + "---|" * columns)
+            for row in rows[1:]:
+                lines.append("| " + " | ".join(row) + " |")
+            lines.append("")
+    return "\n".join(lines)
+
 
 # Explicit fallback in case the CORS middleware doesn't intercept the preflight.
 @app.options("/convert")
@@ -133,9 +178,13 @@ async def convert(file: UploadFile):
     with tempfile.NamedTemporaryFile(delete=False, suffix=file.filename) as tmp:
         shutil.copyfileobj(file.file, tmp)
         tmp_path = tmp.name
-    result = md.convert(tmp_path)
+    if (file.filename or "").lower().endswith(".docx"):
+        markdown_text = _docx_to_markdown(tmp_path)
+    else:
+        result = md.convert(tmp_path)
+        markdown_text = _recover_structure(result.markdown)
     os.remove(tmp_path)
-    return {"markdown": _recover_structure(result.markdown)}
+    return {"markdown": markdown_text}
 
 
 class ConvertUrlRequest(BaseModel):
