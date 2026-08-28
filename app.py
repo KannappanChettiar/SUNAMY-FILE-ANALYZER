@@ -855,7 +855,7 @@ def _build_pdf(
             html_line = f'<p align="L">&nbsp;&nbsp;| {html_line}</p>'
         else:
             html_line = _line_to_html(safe_text, default_font=font_family, default_size=str(base_size), default_color=text_color)
-            html_line = f'<p align="L">{html_line}</p>'
+            html_line = f'<p align="L" style="line-height: 1.5;">{html_line}</p>'
 
         try:
             pdf.write_html(html_line)
