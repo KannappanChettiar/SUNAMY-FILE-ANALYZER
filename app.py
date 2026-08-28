@@ -149,7 +149,12 @@ def _docx_to_markdown(path: str) -> str:
             table = next((t for t in doc.tables if t._tbl is child), None)
             if table is None or not table.rows:
                 continue
-            rows = [[cell.text.strip() for cell in row.cells] for row in table.rows]
+            # Multi-paragraph cells contain literal "\n"s and may contain "|" --
+            # both would corrupt the single-line pipe-table row syntax below.
+            def _clean_cell(raw: str) -> str:
+                return raw.strip().replace("\n", " ").replace("|", "\\|")
+
+            rows = [[_clean_cell(cell.text) for cell in row.cells] for row in table.rows]
             columns = max(len(r) for r in rows)
             rows = [(r + [""] * columns)[:columns] for r in rows]
             lines.append("| " + " | ".join(rows[0]) + " |")
@@ -734,7 +739,7 @@ def _build_pdf(
 ) -> bytes:
     base_font = font_family or "Helvetica"
     base_size = int(font_size) if font_size else 11
-    LINE_HEIGHT = 1.6  # was effectively ~1.0 (cramped); CSS line-height applied to every <p>/<h*>
+    PARAGRAPH_LINE_HEIGHT = 1.4  # spacing between wrapped lines within a paragraph, not between blocks
 
     pdf = FPDF()
     pdf.set_margins(20, 18, 20)
@@ -755,31 +760,31 @@ def _build_pdf(
         if t != "numbered":
             numbered_counters.clear()
         if t == "blank":
-            pdf.ln(6)
+            pdf.ln(4)
             continue
         if t == "image":
             try:
                 pdf.image(io.BytesIO(block["data"]), w=120)
                 pdf.set_x(pdf.l_margin)
-                pdf.ln(6)
+                pdf.ln(4)
             except Exception:
-                pdf.multi_cell(0, 8, f"[image: {block['alt']}]")
+                pdf.multi_cell(0, 6, f"[image: {block['alt']}]")
                 pdf.set_x(pdf.l_margin)
             continue
 
         if t == "rule":
             y = pdf.get_y()
             pdf.line(pdf.l_margin, y, pdf.w - pdf.r_margin, y)
-            pdf.ln(8)
+            pdf.ln(6)
             continue
 
         if t == "code":
             pdf.set_font("Courier", size=9.5)
             for line in _strip_unsupported_chars(block["text"]).split("\n"):
-                pdf.multi_cell(0, 7, line or " ")
+                pdf.multi_cell(0, 5, line or " ")
                 pdf.set_x(pdf.l_margin)
             pdf.set_font(base_font, size=base_size)
-            pdf.ln(5)
+            pdf.ln(3)
             continue
 
         if t == "table":
@@ -795,7 +800,7 @@ def _build_pdf(
                 with pdf.table(
                     col_widths=None,
                     text_align="LEFT",
-                    line_height=8,
+                    line_height=6,
                 ) as fpdf_table:
                     header_row = fpdf_table.row()
                     for cell in header:
@@ -820,7 +825,7 @@ def _build_pdf(
                     pdf.ln(6)
                     pdf.set_x(pdf.l_margin)
             pdf.set_font(base_font, size=base_size)
-            pdf.ln(5)
+            pdf.ln(3)
             continue
 
         safe_text = _strip_unsupported_chars(block["text"])
@@ -830,14 +835,14 @@ def _build_pdf(
             level = min(block["level"], 6)
             # fpdf2's default <h1>-<h6> styling is dark red; force black unless caller overrides it.
             html_line = _line_to_html(safe_text, default_font=font_family, default_color=heading_color or "#000000")
-            html_line = f'<h{level} align="L" style="line-height: {LINE_HEIGHT};">{html_line}</h{level}>'
+            html_line = f'<h{level} align="L">{html_line}</h{level}>'
         elif t == "bullet":
             html_line = _line_to_html(safe_text, default_font=font_family, default_size=str(base_size), default_color=text_color)
             depth = block.get("depth", 0)
             # Manual marker + indent (instead of <ul><li>) avoids fpdf2's list-item
             # margins stacking with our own indent and drifting out of alignment.
             indent = "&nbsp;&nbsp;&nbsp;&nbsp;" * depth
-            html_line = f'<p align="L" style="line-height: {LINE_HEIGHT};">{indent}-&nbsp;{html_line}</p>'
+            html_line = f'<p align="L" style="line-height: {PARAGRAPH_LINE_HEIGHT};">{indent}-&nbsp;{html_line}</p>'
         elif t == "numbered":
             html_line = _line_to_html(safe_text, default_font=font_family, default_size=str(base_size), default_color=text_color)
             depth = block.get("depth", 0)
@@ -845,20 +850,19 @@ def _build_pdf(
             for deeper in [d for d in numbered_counters if d > depth]:
                 del numbered_counters[deeper]
             indent = "&nbsp;&nbsp;&nbsp;&nbsp;" * depth
-            html_line = f'<p align="L" style="line-height: {LINE_HEIGHT};">{indent}{numbered_counters[depth]}.&nbsp;{html_line}</p>'
+            html_line = f'<p align="L" style="line-height: {PARAGRAPH_LINE_HEIGHT};">{indent}{numbered_counters[depth]}.&nbsp;{html_line}</p>'
         elif t == "quote":
             html_line = _line_to_html(safe_text, default_font=font_family, default_size=str(base_size), default_color=text_color or "#595959")
-            html_line = f'<p align="L" style="line-height: {LINE_HEIGHT};">&nbsp;&nbsp;| {html_line}</p>'
+            html_line = f'<p align="L" style="line-height: {PARAGRAPH_LINE_HEIGHT};">&nbsp;&nbsp;| {html_line}</p>'
         else:
             html_line = _line_to_html(safe_text, default_font=font_family, default_size=str(base_size), default_color=text_color)
-            html_line = f'<p align="L" style="line-height: {LINE_HEIGHT};">{html_line}</p>'
+            html_line = f'<p align="L" style="line-height: {PARAGRAPH_LINE_HEIGHT};">{html_line}</p>'
 
         try:
             pdf.write_html(html_line)
         except Exception:
             pdf.multi_cell(0, 6, safe_text)
         pdf.set_x(pdf.l_margin)  # reset x, otherwise width shrinks on each subsequent line
-        pdf.ln(2)  # extra breathing room between blocks/paragraphs
     return bytes(pdf.output())
 
 
