@@ -739,7 +739,6 @@ def _build_pdf(
 ) -> bytes:
     base_font = font_family or "Helvetica"
     base_size = int(font_size) if font_size else 11
-    PARAGRAPH_LINE_HEIGHT = 1.4  # spacing between wrapped lines within a paragraph, not between blocks
 
     pdf = FPDF()
     pdf.set_margins(20, 18, 20)
@@ -842,7 +841,7 @@ def _build_pdf(
             # Manual marker + indent (instead of <ul><li>) avoids fpdf2's list-item
             # margins stacking with our own indent and drifting out of alignment.
             indent = "&nbsp;&nbsp;&nbsp;&nbsp;" * depth
-            html_line = f'<p align="L" style="line-height: {PARAGRAPH_LINE_HEIGHT};">{indent}-&nbsp;{html_line}</p>'
+            html_line = f'<p align="L">{indent}-&nbsp;{html_line}</p>'
         elif t == "numbered":
             html_line = _line_to_html(safe_text, default_font=font_family, default_size=str(base_size), default_color=text_color)
             depth = block.get("depth", 0)
@@ -850,13 +849,13 @@ def _build_pdf(
             for deeper in [d for d in numbered_counters if d > depth]:
                 del numbered_counters[deeper]
             indent = "&nbsp;&nbsp;&nbsp;&nbsp;" * depth
-            html_line = f'<p align="L" style="line-height: {PARAGRAPH_LINE_HEIGHT};">{indent}{numbered_counters[depth]}.&nbsp;{html_line}</p>'
+            html_line = f'<p align="L">{indent}{numbered_counters[depth]}.&nbsp;{html_line}</p>'
         elif t == "quote":
             html_line = _line_to_html(safe_text, default_font=font_family, default_size=str(base_size), default_color=text_color or "#595959")
-            html_line = f'<p align="L" style="line-height: {PARAGRAPH_LINE_HEIGHT};">&nbsp;&nbsp;| {html_line}</p>'
+            html_line = f'<p align="L">&nbsp;&nbsp;| {html_line}</p>'
         else:
             html_line = _line_to_html(safe_text, default_font=font_family, default_size=str(base_size), default_color=text_color)
-            html_line = f'<p align="L" style="line-height: {PARAGRAPH_LINE_HEIGHT};">{html_line}</p>'
+            html_line = f'<p align="L">{html_line}</p>'
 
         try:
             pdf.write_html(html_line)
